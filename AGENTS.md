@@ -6,7 +6,7 @@ You are working on an **Unsplash MCP Server** - a Model Context Protocol server 
 
 **Tech Stack:**
 - TypeScript with ES modules
-- Node.js LTS (currently 20.x)
+- Node.js LTS (CI uses `lts/*`)
 - MCP SDK (@modelcontextprotocol/sdk)
 - Zod for validation
 - Node's built-in test runner
@@ -46,7 +46,7 @@ src/
 **MCP Tools** (`src/tools/`)
 - Register tools with the MCP server
 - Use Zod schemas for input validation
-- Return formatted responses (markdown or JSON based on `format` parameter)
+- Return formatted responses (markdown or JSON based on `response_format` parameter)
 
 ## Development Guidelines
 
@@ -106,34 +106,39 @@ try {
   const data = await client.makeRequest<ResponseType>('/endpoint', params);
   return formatResponse(data);
 } catch (error) {
-  if (error instanceof UnsplashAPIError) {
-    throw new Error(`Unsplash API error: ${error.message}`);
-  }
-  throw error;
+  const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
+  return {
+    content: [{ type: "text", text: `Error fetching photo: ${errorMessage}` }],
+    isError: true
+  };
 }
 ```
 
 **Adding an MCP Tool:**
 ```typescript
-server.addTool({
-  name: "tool_name",
-  description: "Clear description of what this tool does",
-  inputSchema: zodToJsonSchema(ToolInputSchema),
-  handler: async (input) => {
-    const validated = ToolInputSchema.parse(input);
-    const response = await client.makeRequest<DataType>('/endpoint', {
-      query: validated.query,
-      per_page: validated.per_page
-    });
+server.registerTool(
+  "unsplash_tool_name",
+  {
+    title: "Tool Title",
+    description: "Clear description of what this tool does",
+    inputSchema: ToolInputSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  async (params: z.infer<typeof ToolInputSchema>) => {
+    try {
+      const response = await client.makeRequest<DataType>('/endpoint', { query: params.query });
 
-    if (validated.format === 'json') {
-      return { content: [{ type: "text", text: JSON.stringify(response, null, 2) }] };
+      if (params.response_format === ResponseFormat.JSON) {
+        return { content: [{ type: "text", text: JSON.stringify(response, null, 2) }] };
+      }
+
+      const markdown = formatDataMarkdown(response);
+      return { content: [{ type: "text", text: truncateIfNeeded(markdown) }] };
+    } catch (error) {
+      // see Error Handling above
     }
-
-    const markdown = formatDataMarkdown(response);
-    return { content: [{ type: "text", text: truncateIfNeeded(markdown) }] };
   }
-});
+);
 ```
 
 **Unsplash API Requirements:**
@@ -144,7 +149,7 @@ server.addTool({
 ### Important Conventions
 
 1. **ES Modules:** All imports must end with `.js` extension
-2. **Character Limits:** Use `truncateIfNeeded()` for large responses (default: 100,000 chars)
+2. **Character Limits:** Use `truncateIfNeeded()` for large responses (default: `CHARACTER_LIMIT` in `src/constants.ts`)
 3. **Response Format:** Support both `json` and `markdown` output formats
 4. **Type Safety:** Use TypeScript strict mode, no `any` unless absolutely necessary
 5. **No Emojis:** Avoid emojis in code (only in commits when specified)
@@ -235,7 +240,7 @@ node --test dist/**/*.test.js --test-reporter=spec
 - New types → Add to `types.ts`
 
 **When to write tests:**
-- Always! Every new function needs tests
+- Every new function needs tests
 - Test both success and error cases
 - Mock `fetch` for API client tests
 
@@ -248,3 +253,69 @@ node --test dist/**/*.test.js --test-reporter=spec
 5. **CI-first:** Let workflows complete before merging
 6. **Type safety:** Leverage TypeScript, avoid type assertions when possible
 7. **User-focused:** Return helpful error messages and well-formatted responses
+
+# Coding Guidelines
+
+Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
+
+**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
+
+## 1. Think Before Coding
+
+**Don't assume. Don't hide confusion. Surface tradeoffs.**
+
+Before implementing:
+- State your assumptions explicitly. If uncertain, ask.
+- If multiple interpretations exist, present them - don't pick silently.
+- If a simpler approach exists, say so. Push back when warranted.
+- If something is unclear, stop. Name what's confusing. Ask.
+
+## 2. Simplicity First
+
+**Minimum code that solves the problem. Nothing speculative.**
+
+- No features beyond what was asked.
+- No abstractions for single-use code.
+- No "flexibility" or "configurability" that wasn't requested.
+- No error handling for impossible scenarios.
+- If you write 200 lines and it could be 50, rewrite it.
+
+Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
+
+## 3. Surgical Changes
+
+**Touch only what you must. Clean up only your own mess.**
+
+When editing existing code:
+- Don't "improve" adjacent code, comments, or formatting.
+- Don't refactor things that aren't broken.
+- Match existing style, even if you'd do it differently.
+- If you notice unrelated dead code, mention it - don't delete it.
+
+When your changes create orphans:
+- Remove imports/variables/functions that YOUR changes made unused.
+- Don't remove pre-existing dead code unless asked.
+
+The test: Every changed line should trace directly to the user's request.
+
+## 4. Goal-Driven Execution
+
+**Define success criteria. Loop until verified.**
+
+Transform tasks into verifiable goals:
+- "Add validation" → "Write tests for invalid inputs, then make them pass"
+- "Fix the bug" → "Write a test that reproduces it, then make it pass"
+- "Refactor X" → "Ensure tests pass before and after"
+
+For multi-step tasks, state a brief plan:
+```
+1. [Step] → verify: [check]
+2. [Step] → verify: [check]
+3. [Step] → verify: [check]
+```
+
+Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
+
+---
+
+**These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
