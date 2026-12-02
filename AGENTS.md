@@ -6,7 +6,7 @@ You are working on an **Unsplash MCP Server** - a Model Context Protocol server 
 
 **Tech Stack:**
 - TypeScript with ES modules
-- Node.js LTS (currently 20.x)
+- Node.js LTS (CI uses `lts/*`)
 - MCP SDK (@modelcontextprotocol/sdk)
 - Zod for validation
 - Node's built-in test runner
@@ -46,7 +46,7 @@ src/
 **MCP Tools** (`src/tools/`)
 - Register tools with the MCP server
 - Use Zod schemas for input validation
-- Return formatted responses (markdown or JSON based on `format` parameter)
+- Return formatted responses (markdown or JSON based on `response_format` parameter)
 
 ## Development Guidelines
 
@@ -106,34 +106,39 @@ try {
   const data = await client.makeRequest<ResponseType>('/endpoint', params);
   return formatResponse(data);
 } catch (error) {
-  if (error instanceof UnsplashAPIError) {
-    throw new Error(`Unsplash API error: ${error.message}`);
-  }
-  throw error;
+  const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
+  return {
+    content: [{ type: "text", text: `Error fetching photo: ${errorMessage}` }],
+    isError: true
+  };
 }
 ```
 
 **Adding an MCP Tool:**
 ```typescript
-server.addTool({
-  name: "tool_name",
-  description: "Clear description of what this tool does",
-  inputSchema: zodToJsonSchema(ToolInputSchema),
-  handler: async (input) => {
-    const validated = ToolInputSchema.parse(input);
-    const response = await client.makeRequest<DataType>('/endpoint', {
-      query: validated.query,
-      per_page: validated.per_page
-    });
+server.registerTool(
+  "unsplash_tool_name",
+  {
+    title: "Tool Title",
+    description: "Clear description of what this tool does",
+    inputSchema: ToolInputSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  async (params: z.infer<typeof ToolInputSchema>) => {
+    try {
+      const response = await client.makeRequest<DataType>('/endpoint', { query: params.query });
 
-    if (validated.format === 'json') {
-      return { content: [{ type: "text", text: JSON.stringify(response, null, 2) }] };
+      if (params.response_format === ResponseFormat.JSON) {
+        return { content: [{ type: "text", text: JSON.stringify(response, null, 2) }] };
+      }
+
+      const markdown = formatDataMarkdown(response);
+      return { content: [{ type: "text", text: truncateIfNeeded(markdown) }] };
+    } catch (error) {
+      // see Error Handling above
     }
-
-    const markdown = formatDataMarkdown(response);
-    return { content: [{ type: "text", text: truncateIfNeeded(markdown) }] };
   }
-});
+);
 ```
 
 **Unsplash API Requirements:**
@@ -144,7 +149,7 @@ server.addTool({
 ### Important Conventions
 
 1. **ES Modules:** All imports must end with `.js` extension
-2. **Character Limits:** Use `truncateIfNeeded()` for large responses (default: 100,000 chars)
+2. **Character Limits:** Use `truncateIfNeeded()` for large responses (default: `CHARACTER_LIMIT` in `src/constants.ts`)
 3. **Response Format:** Support both `json` and `markdown` output formats
 4. **Type Safety:** Use TypeScript strict mode, no `any` unless absolutely necessary
 5. **No Emojis:** Avoid emojis in code (only in commits when specified)
@@ -235,7 +240,7 @@ node --test dist/**/*.test.js --test-reporter=spec
 - New types → Add to `types.ts`
 
 **When to write tests:**
-- Always! Every new function needs tests
+- Every new function needs tests
 - Test both success and error cases
 - Mock `fetch` for API client tests
 
