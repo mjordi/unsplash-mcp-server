@@ -1,8 +1,18 @@
 name: Dependabot Auto-Merge
 
+# Turns on GitHub's native auto-merge for patch/minor Dependabot PRs.
+# GitHub then squash-merges each PR once the required status checks on
+# `main` pass (branch protection: `test` and `lint`). Branches are
+# NOT required to be up to date with main, so several Dependabot PRs opened
+# at once all merge; a PR with a conflict is rebased by Dependabot, CI runs
+# again, and auto-merge (still enabled) merges it.
+#
+# Major updates never get auto-merge and wait for a human. If a Dependabot PR
+# stays open, the run log of this workflow says which update types it found.
+
 on:
   pull_request:
-    branches: [main]
+    types: [opened, reopened, synchronize]
 
 permissions:
   contents: write
@@ -10,74 +20,30 @@ permissions:
 
 jobs:
   auto-merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
-
+    timeout-minutes: 5
     steps:
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v2
-        with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
-
-      # Only patch and minor updates are merged automatically. Major updates -
-      # and any PR whose update type could not be determined - stay open for
-      # manual review. For grouped PRs, fetch-metadata reports the highest
-      # semver change in the group, so a group containing a major is skipped too.
-      - name: Wait for CI to complete
-        if: steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch'
-        uses: lewagon/wait-on-check-action@v1.3.4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          check-regexp: '(test|lint).*'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          wait-interval: 10
-          allowed-conclusions: success
-
-      # Retries because this job has no concurrency group: when Dependabot
-      # opens several PRs at once, their merge steps run fully in parallel,
-      # and gh pr merge fails outright ("Base branch was modified. Review
-      # and try the merge again.") if another PR from the same batch merges
-      # in between GitHub computing this PR's mergeability and the merge
-      # call landing.
-      #
-      # A bare retry is not safe here: `gh pr merge --squash` will happily
-      # succeed against the new base as long as there's no file-level
-      # conflict, even though this PR's CI never ran against whatever the
-      # other PR just merged. Two individually-green dependency bumps could
-      # then combine into an untested tree and break main if the upgrades
-      # interact (caught by a Codex review on this exact fix, PR #49). So
-      # re-verify before every attempt, not just the first, that this PR's
-      # head is still "ahead" or "identical" relative to the current base
-      # tip -- i.e. base hasn't gained commits this PR's own CI run never
-      # saw. If it has, stop and leave the PR for Dependabot's own rebase
-      # rather than merging something never actually tested.
-      - name: Merge Dependabot PRs
-        if: steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch'
-        run: |
-          for attempt in 1 2 3 4 5; do
-            STATUS=$(gh api "repos/${{ github.repository }}/compare/main...$HEAD_SHA" --jq .status)
-            if [ "$STATUS" != "ahead" ] && [ "$STATUS" != "identical" ]; then
-              echo "main gained commits this PR's CI never ran against (status: $STATUS); leaving for Dependabot to rebase, not merging an untested combination."
-              exit 0
-            fi
-            if gh pr merge --squash "$PR_URL"; then
-              exit 0
-            fi
-            echo "Merge attempt $attempt failed (likely a concurrent same-batch merge moved main); retrying..."
-            sleep $((attempt * 5))
-          done
-          echo "::error::Failed to merge $PR_URL after 5 attempts"
-          exit 1
+      - name: Enable auto-merge for patch/minor updates
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Skip major or unknown updates
-        if: steps.metadata.outputs.update-type != 'version-update:semver-minor' && steps.metadata.outputs.update-type != 'version-update:semver-patch'
+          REPO: ${{ github.repository }}
         run: |
-          echo "Update type: ${UPDATE_TYPE:-<undetermined>}"
-          echo "Not auto-merged - this PR needs manual review."
-        env:
-          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          # Dependabot writes one `update-type:` trailer per dependency (a
+          # grouped PR has several). Every one must be patch or minor.
+          types=$(gh api "repos/$REPO/commits/$HEAD_SHA" --jq .commit.message \
+            | sed -n 's/^[[:space:]]*update-type:[[:space:]]*\([^[:space:]]*\).*/\1/p')
+          echo "update-types: ${types:-none}"
+          if [ -z "$types" ]; then
+            echo "No update-type trailer; leaving the PR for a human."
+            exit 0
+          fi
+          if printf '%s\n' "$types" | grep -qvE '^version-update:semver-(patch|minor)$'; then
+            echo "Contains a major (or unknown) update; leaving the PR for a human."
+            exit 0
+          fi
+          gh pr merge --auto --squash "$PR_URL"
