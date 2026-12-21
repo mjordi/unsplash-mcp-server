@@ -164,10 +164,10 @@ server.registerTool(
 - Steps: Install → Test → Build → TypeScript check
 
 **Dependabot Auto-Merge** (`.github/workflows/dependabot-auto-merge.yml`)
-- Auto-merges patch and minor Dependabot PRs when all tests pass
+- Enables GitHub's native auto-merge (`gh pr merge --auto --squash`) on Dependabot PRs whose `update-type` trailers are all patch or minor
 - Major updates are never auto-merged and stay open for manual review
-- Uses squash merge strategy
-- Waits for CI completion before merging
+- The gate is branch protection on `main`: required checks `test` and `lint`, branches NOT required to be up to date (so a batch of Dependabot PRs all merge; a conflicting one is rebased by Dependabot and merges after CI)
+- If you rename a CI job, update the required check names in the branch protection settings, or every PR will wait forever
 
 **Dependabot Config** (`.github/dependabot.yml`)
 - Weekly updates every Monday
